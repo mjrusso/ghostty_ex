@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Enable OSC 7501 support queries and receive `{:program_status, report}` messages with `Ghostty.Terminal.start_link(program_status: true)`.
+
 ### Changed
 
 - Build against libghostty-vt 1.1.0 (`vt-1.1.0`). Use Zig 0.17 to build the library and Zig 0.15.2 to build the NIFs.
