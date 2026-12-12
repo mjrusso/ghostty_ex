@@ -319,21 +319,21 @@ See the [`examples/`](https://github.com/dannote/ghostty_ex/tree/master/examples
 
 ## Development
 
-[Zig 0.15+](https://ziglang.org) is only required for source builds.
+Keep [Zig](https://ziglang.org) 0.15.2 on `PATH` for the NIFs and set
+`GHOSTTY_ZIG` to the Zig 0.17.0 executable for libghostty-vt. Load the
+setup task directly so it can build libghostty-vt before Mix compiles
+the NIFs.
 
 ```bash
 git clone https://github.com/dannote/ghostty_ex
 cd ghostty_ex
 mix deps.get
-mix ghostty.setup            # clones Ghostty, builds libghostty-vt
+GHOSTTY_ZIG=zig-0.17 elixir -r lib/mix/tasks/ghostty.setup.ex -S mix ghostty.setup
 GHOSTTY_BUILD=1 mix test
 ```
 
-To use an existing Ghostty checkout:
-
-```bash
-GHOSTTY_SOURCE_DIR=~/code/ghostty mix ghostty.setup
-```
+To use an existing Ghostty checkout at the revision in `.ghostty-ref`,
+set `GHOSTTY_SOURCE_DIR` to its path when running setup.
 
 ### Troubleshooting
 
