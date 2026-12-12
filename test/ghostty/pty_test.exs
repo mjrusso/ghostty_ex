@@ -151,6 +151,76 @@ defmodule Ghostty.PTYTest do
     end
   end
 
+  describe "child lifecycle" do
+    test "reports an immediate nonzero exit after a successful launch" do
+      {:ok, pty} = Ghostty.PTY.start_link(cmd: "/bin/sh", args: ["-c", "printf done; exit 42"])
+
+      pid = Ghostty.PTY.os_pid(pty)
+      assert_receive {:data, "done"}, @pty_event_timeout_ms
+      assert_receive {:exit, 42}, @pty_event_timeout_ms
+      assert Ghostty.PTY.os_pid(pty) == pid
+      assert_close(pty)
+    end
+
+    test "reports signal termination as a nonzero exit" do
+      {:ok, pty} = Ghostty.PTY.start_link(cmd: "/bin/sh", args: ["-c", "kill -TERM $$"])
+
+      assert_receive {:exit, 143}, @pty_event_timeout_ms
+      assert_close(pty)
+    end
+
+    @tag :tmp_dir
+    test "reports a failed exec from start_link", %{tmp_dir: dir} do
+      Process.flag(:trap_exit, true)
+
+      assert {:error, {:pty_open_failed, message}} =
+               Ghostty.PTY.start_link(cmd: Path.join(dir, "missing"))
+
+      assert message =~ "exec_failed"
+      refute_received {:exit, _}
+    end
+
+    test "reports an exit with unknown status when the monitor disappears" do
+      {:ok, pty} =
+        Ghostty.PTY.start_link(
+          cmd: "/bin/sh",
+          args: [
+            "-c",
+            ~S(read -r line && test "$PPID" -gt 1 && test "$PPID" != "$1" && kill -KILL "$PPID"),
+            "sh",
+            System.pid()
+          ]
+        )
+
+      assert :ok = Ghostty.PTY.write(pty, "\r")
+      assert_receive {:exit, :unknown}, @pty_event_timeout_ms
+      assert_close(pty)
+    end
+
+    test "rejects NUL bytes in commands and arguments" do
+      Process.flag(:trap_exit, true)
+
+      for opts <- [[cmd: "/bin/sh" <> <<0>>], [cmd: "/bin/sh", args: [<<97, 0, 98>>]]] do
+        assert {:error, {:pty_open_failed, message}} = Ghostty.PTY.start_link(opts)
+        assert message =~ "NUL"
+      end
+    end
+
+    test "resize notifies the foreground process group" do
+      {:ok, pty} =
+        Ghostty.PTY.start_link(
+          cmd: "/bin/sh",
+          args: ["-c", ~S(trap 'printf "[resized]"' WINCH; printf '[ready]'; read -r line)]
+        )
+
+      wait_until_output("[ready]")
+      assert :ok = Ghostty.PTY.resize(pty, 120, 40)
+      assert :ok = Ghostty.PTY.write(pty, "\r")
+      wait_until_output("[resized]")
+      assert_close(pty)
+    end
+  end
+
   defp assert_close(pty) do
     ref = Process.monitor(pty)
     assert :ok = Ghostty.PTY.close(pty)

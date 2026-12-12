@@ -12,7 +12,7 @@ defmodule Ghostty.PTY.Nif do
     zig_code_path: "pty_nif.zig",
     resources: [:PtyResource],
     nifs: [
-      nif_pty_open: 7,
+      nif_pty_open: [arity: 8, concurrency: :dirty_io],
       nif_pty_write: 2,
       nif_pty_resize: 3,
       nif_pty_os_pid: 1,

@@ -6,6 +6,10 @@
 
 - Run a `Ghostty.PTY` child in a working directory (`:cwd`) with environment variables set or removed (`:env`), and read its process ID with `Ghostty.PTY.os_pid/1`.
 
+### Fixed
+
+- Distinguish PTY launch failures from child exits and report the child’s exit code or signal.
+
 ## 0.5.0 (2026-07-29)
 
 ### Added
