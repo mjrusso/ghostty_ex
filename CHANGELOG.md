@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Run a `Ghostty.PTY` child in a working directory (`:cwd`) with environment variables set or removed (`:env`), and read its process ID with `Ghostty.PTY.os_pid/1`.
+
 ## 0.5.0 (2026-07-29)
 
 ### Added

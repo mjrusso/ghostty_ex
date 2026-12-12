@@ -174,8 +174,8 @@ fn reader_loop(master_fd: c_int, child_pid: c.pid_t, owner: beam.pid, closed: *s
     }
 }
 
-pub fn nif_pty_open(cmd: []const u8, args: []const []const u8, cols: u16, rows: u16, owner: beam.pid) !PtyResource {
-
+// Allocate before forkpty so the child can use only async-signal-safe calls until exec.
+pub fn nif_pty_open(paths: []const []const u8, args: []const []const u8, cols: u16, rows: u16, owner: beam.pid, cwd: ?[]const u8, env: []const []const u8) !PtyResource {
     var ws: c.struct_winsize = .{
         .ws_col = cols,
         .ws_row = rows,
@@ -187,16 +187,15 @@ pub fn nif_pty_open(cmd: []const u8, args: []const []const u8, cols: u16, rows: 
     defer arena.deinit();
     const allocator = arena.allocator();
 
-    const cmd_z = try allocator.dupeZ(u8, cmd);
-    const argv = try allocator.alloc(?[*:0]u8, args.len + 2);
-    argv[0] = @ptrCast(cmd_z.ptr);
+    if (args.len == 0) return error.missing_argv0;
+    const candidates = try c_string_vector(allocator, paths);
+    const argv = try c_string_vector(allocator, args);
+    const envp = try c_string_vector(allocator, env);
+    const cwd_z = if (cwd) |dir| try allocator.dupeZ(u8, dir) else null;
 
-    for (args, 0..) |arg, i| {
-        const arg_z = try allocator.dupeZ(u8, arg);
-        argv[i + 1] = @ptrCast(arg_z.ptr);
-    }
-
-    argv[args.len + 1] = null;
+    const shell_argv = try allocator.allocSentinel(?[*:0]u8, args.len + 1, null);
+    shell_argv[0] = @constCast("/bin/sh");
+    @memcpy(shell_argv[2..], argv[1..]);
 
     // SAFETY: initialized by forkpty below
     var master_fd: c_int = undefined;
@@ -204,20 +203,28 @@ pub fn nif_pty_open(cmd: []const u8, args: []const []const u8, cols: u16, rows: 
     if (pid < 0) return error.forkpty_failed;
 
     if (pid == 0) {
-        _ = c.execvp(@ptrCast(cmd_z.ptr), @ptrCast(argv.ptr));
+        if (cwd_z) |dir| {
+            if (c.chdir(dir.ptr) != 0) c._exit(127);
+        }
+        exec_child(candidates, argv, envp, shell_argv);
         c._exit(127);
     }
 
     const flags = c.fcntl(master_fd, c.F_GETFL);
     _ = c.fcntl(master_fd, c.F_SETFL, flags | @as(c_int, c.O_NONBLOCK));
 
-    const res = try PtyResource.create(.{
+    var pending: PtyData = .{
         .master_fd = master_fd,
         .child_pid = pid,
         .owner_pid = owner,
         .closed = std.atomic.Value(bool).init(false),
         .thread = null,
-    }, .{});
+    };
+    const res = PtyResource.create(pending, .{}) catch |err| {
+        do_close(&pending);
+        return err;
+    };
+    errdefer res.release();
 
     const data = res.__payload;
     const closed_ptr = @constCast(&data.closed);
@@ -226,6 +233,30 @@ pub fn nif_pty_open(cmd: []const u8, args: []const []const u8, cols: u16, rows: 
     data.thread = thread;
 
     return res;
+}
+
+fn exec_child(candidates: []const ?[*:0]u8, argv: [:null]?[*:0]u8, envp: [:null]?[*:0]u8, shell_argv: [:null]?[*:0]u8) void {
+    for (candidates) |path| {
+        _ = c.execve(path, @ptrCast(argv.ptr), @ptrCast(envp.ptr));
+        switch (get_errno()) {
+            // execvp runs executable text without a shebang through the shell.
+            c.ENOEXEC => {
+                shell_argv[1] = path;
+                _ = c.execve("/bin/sh", @ptrCast(shell_argv.ptr), @ptrCast(envp.ptr));
+                return;
+            },
+            c.EACCES, c.ENOENT, c.ENOTDIR, c.ESTALE, c.ENODEV, c.ETIMEDOUT => continue,
+            else => return,
+        }
+    }
+}
+
+fn c_string_vector(allocator: std.mem.Allocator, entries: []const []const u8) ![:null]?[*:0]u8 {
+    const vector = try allocator.allocSentinel(?[*:0]u8, entries.len, null);
+    for (entries, vector) |entry, *ptr| {
+        ptr.* = (try allocator.dupeZ(u8, entry)).ptr;
+    }
+    return vector;
 }
 
 pub fn nif_pty_write(res: PtyResource, data: []const u8) void {
@@ -267,6 +298,10 @@ pub fn nif_pty_resize(res: PtyResource, cols: u16, rows: u16) void {
     };
     _ = c.ioctl(pty.master_fd, c.TIOCSWINSZ, &ws);
     _ = c.kill(pty.child_pid, c.SIGWINCH);
+}
+
+pub fn nif_pty_os_pid(res: PtyResource) c.pid_t {
+    return res.__payload.child_pid;
 }
 
 pub fn nif_pty_close(res: PtyResource) void {
